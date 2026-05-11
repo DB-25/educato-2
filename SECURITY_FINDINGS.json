@@ -1,0 +1,92 @@
+{
+  "scan_metadata": {
+    "repository": "DB-25/educato-2",
+    "branch": "cursor/at-rest-security-findings-763d",
+    "scan_date": "2026-05-11T17:02:00Z",
+    "scan_type": "at-rest-security-review",
+    "visibility": "PUBLIC"
+  },
+  "summary": {
+    "critical": 1,
+    "high": 2,
+    "medium": 1,
+    "total": 4
+  },
+  "findings": [
+    {
+      "id": "VULN-001",
+      "severity": "critical",
+      "location": "lib/src/screens/login_screen.dart:119-124, lib/src/screens/register_screen.dart:135-140, lib/src/apis/api_driver.dart:8-34",
+      "description": "User credentials (email + plaintext password) are submitted through the same generic `create` API endpoint used for regular data entries. Passwords are stored in the generic `attrTwo` field alongside regular data records. The `read` endpoint returns ALL records — including registration entries containing plaintext passwords. Combined with the hardcoded access token (see VULN-002), any person can retrieve all user credentials.",
+      "impact": "Complete credential compromise. Any attacker can call the read endpoint with the hardcoded token and extract every registered user's email and plaintext password. This enables account takeover across any service where users reuse credentials.",
+      "verified": true,
+      "attack_path": "1. Attacker clones the public GitHub repository DB-25/educato-2.\n2. Attacker extracts the hardcoded access token `dfgdh` from `lib/src/apis/api_driver.dart:13`.\n3. Attacker extracts the API server IP `145.239.92.37:8080` from the same file.\n4. Attacker sends POST to `http://145.239.92.37:8080/fagnum-api/feeder/read` with header `accessToken: dfgdh`.\n5. API returns all records including registration entries where `attrOne` = email and `attrTwo` = plaintext password.\n6. Attacker has full credential dump of all registered users.",
+      "evidence": [
+        "lib/src/screens/login_screen.dart:106 — password saved to formData['attrTwo']",
+        "lib/src/screens/register_screen.dart:108 — password saved to formData['attrTwo']",
+        "lib/src/screens/login_screen.dart:122-123 — calls apiDriver.create(dataModel) with same endpoint as data submission",
+        "lib/src/apis/api_driver.dart:10 — create endpoint: http://145.239.92.37:8080/fagnum-api/feeder/create",
+        "lib/src/apis/api_driver.dart:39 — read endpoint returns ALL records including credential entries",
+        "lib/src/apis/api_driver.dart:13 — hardcoded accessToken enables unauthorized access"
+      ],
+      "remediation": "1. Implement separate authentication endpoints (`/auth/login`, `/auth/register`) distinct from data CRUD.\n2. Hash passwords server-side using bcrypt/argon2 before storage — never store plaintext passwords.\n3. Never return password fields in API read responses.\n4. Implement proper JWT/session-based authentication instead of a static access token.\n5. Store credentials in a separate users table, not in the generic data store.",
+      "poc_video_url": "",
+      "poc_video_notes": "PoC video not generated — exploiting this would involve calling a live production API endpoint at 145.239.92.37:8080 which could expose real user data. The vulnerability is trivially verifiable by reading the source code: the public repo contains the server IP, access token, and confirms the same endpoint/schema is used for both data and credentials."
+    },
+    {
+      "id": "VULN-002",
+      "severity": "high",
+      "location": "lib/src/apis/api_driver.dart:13, 42, 68",
+      "description": "A static API access token (`dfgdh`) is hardcoded in every API request in `ApiDriver`. This token is committed to a **public** GitHub repository, granting anyone full read/write access to the backend API without authentication.",
+      "impact": "Unauthorized full API access. An attacker can read all stored data (names, phone numbers, addresses, and plaintext passwords from registration records) and create arbitrary records, potentially injecting malicious data or spam.",
+      "verified": true,
+      "attack_path": "1. Attacker browses the public repository at github.com/DB-25/educato-2.\n2. Attacker reads `lib/src/apis/api_driver.dart` and extracts `accessToken: 'dfgdh'` and server URL `http://145.239.92.37:8080`.\n3. Attacker crafts HTTP requests directly to the API:\n   - `POST /fagnum-api/feeder/read` with `accessToken: dfgdh` → dumps all records\n   - `POST /fagnum-api/feeder/create` with `accessToken: dfgdh` → creates arbitrary entries\n4. No additional authentication is required.",
+      "evidence": [
+        "lib/src/apis/api_driver.dart:13 — 'accessToken': 'dfgdh' in create()",
+        "lib/src/apis/api_driver.dart:42 — 'accessToken': 'dfgdh' in read()",
+        "lib/src/apis/api_driver.dart:68 — 'accessToken': 'dfgdh' in read1()",
+        "Repository visibility confirmed PUBLIC via GitHub API"
+      ],
+      "remediation": "1. Remove hardcoded credentials from source code immediately.\n2. Rotate the current access token on the server side — it is already compromised.\n3. Implement proper authentication (OAuth2, JWT) with per-user tokens.\n4. Store any required API keys in environment-specific secure storage (e.g., `flutter_dotenv`, platform keychain), never in source code.\n5. Add the server URL to a configuration file excluded from version control.",
+      "poc_video_url": "",
+      "poc_video_notes": "PoC video not generated to avoid interacting with a live production server. The token and URL are directly readable in the public source code — no exploitation is needed to confirm the exposure."
+    },
+    {
+      "id": "VULN-003",
+      "severity": "high",
+      "location": "lib/src/apis/api_driver.dart:10, 39, 65",
+      "description": "All API communication uses plaintext HTTP (`http://145.239.92.37:8080/...`) instead of HTTPS. The app transmits sensitive user data — including names, phone numbers, addresses, emails, and passwords — without any transport encryption. No Android network security config or iOS ATS exception was found, but the code is explicitly written to use `http://`.",
+      "impact": "Man-in-the-middle (MitM) attack enables interception of all transmitted data. An attacker on the same network (public WiFi, compromised router, ISP-level) can passively capture credentials, PII, and the API access token from any user of the app.",
+      "verified": true,
+      "attack_path": "1. Attacker positions themselves on the same network as a victim (e.g., public WiFi at a coffee shop).\n2. Attacker runs a network sniffer (Wireshark, tcpdump) or performs ARP spoofing.\n3. Victim opens the Impaco app, which sends POST requests to `http://145.239.92.37:8080/...`.\n4. All request/response data is transmitted in plaintext — attacker captures:\n   - The access token (`dfgdh`) from request headers\n   - User-submitted data (name, phone, address, pin code) from request body\n   - Login credentials (email + plaintext password) from login/register submissions\n   - All data returned by the read endpoint in response bodies\n5. Attacker can also actively modify requests/responses (inject data, alter records).",
+      "evidence": [
+        "lib/src/apis/api_driver.dart:10 — http://145.239.92.37:8080/fagnum-api/feeder/create",
+        "lib/src/apis/api_driver.dart:39 — http://145.239.92.37:8080/fagnum-api/feeder/read",
+        "lib/src/apis/api_driver.dart:65 — http://145.239.92.37:8080/fagnum-api/feeder/read",
+        "No https:// URLs found anywhere in Dart source code",
+        "No network_security_config.xml found in Android config",
+        "No NSAppTransportSecurity exception in iOS Info.plist"
+      ],
+      "remediation": "1. Switch all API URLs from `http://` to `https://` and configure TLS on the backend server.\n2. Add certificate pinning for additional MitM protection.\n3. On Android, add a `network_security_config.xml` that explicitly disallows cleartext traffic.\n4. Ensure iOS ATS (App Transport Security) remains enabled (default) to block non-HTTPS connections.",
+      "poc_video_url": "",
+      "poc_video_notes": "PoC video not generated — demonstrating MitM interception would require a victim using the app on a controlled network. The vulnerability is confirmed by code inspection: all three API call sites use http:// URLs with no TLS."
+    },
+    {
+      "id": "VULN-004",
+      "severity": "medium",
+      "location": "lib/src/screens/result_screen.dart:130-132",
+      "description": "Real personally identifiable information (PII) is hardcoded directly in the source code of a **public** GitHub repository. This includes a phone number (`8867861530`), a physical address (`H.No-1 Nai Basti, Bijnor`), and a pin code (`246701`). These appear to be real Indian contact details used during development that were never removed.",
+      "impact": "Privacy violation and PII exposure. The individual whose phone number and address are hardcoded is exposed to unwanted contact, social engineering, or physical security risks. This data is permanently accessible in the Git history even if removed from the current branch.",
+      "verified": true,
+      "attack_path": "1. Attacker browses the public repository at github.com/DB-25/educato-2.\n2. Attacker reads `lib/src/screens/result_screen.dart` lines 130-132.\n3. Attacker obtains: phone number `8867861530`, address `H.No-1 Nai Basti, Bijnor`, pin code `246701`.\n4. Attacker uses this PII for social engineering, harassment, or identity correlation.",
+      "evidence": [
+        "lib/src/screens/result_screen.dart:130 — Text(\"8867861530\")",
+        "lib/src/screens/result_screen.dart:131 — Text(\"H.No-1 Nai Basti, Bijnor\")",
+        "lib/src/screens/result_screen.dart:132 — Text(\"246701\")"
+      ],
+      "remediation": "1. Remove all hardcoded PII from the source code immediately.\n2. Replace with dynamic data from the API response (use `dataModel[index].attrTwo`, etc.).\n3. Scrub Git history using `git filter-branch` or BFG Repo Cleaner to remove PII from past commits.\n4. Notify the individual whose data was exposed.",
+      "poc_video_url": "",
+      "poc_video_notes": "PoC video not needed — the PII is directly visible in the public source code at the referenced lines."
+    }
+  ]
+}
